@@ -1,0 +1,26 @@
+# Maven
+target/
+*.class
+*.jar
+*.war
+
+# IDE files
+.idea/
+.vscode/
+*.iml
+*.iws
+*.ipr
+
+# Logs
+*.log
+logs/
+
+# Test output
+test-output/
+
+# Jenkins
+jenkins.war
+
+# Others
+.DS_Store
+Thumbs.db
