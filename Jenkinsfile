@@ -16,6 +16,11 @@ pipeline {
     environment {
         MAVEN_HOME = tool 'Maven'
         JAVA_HOME = tool 'JDK11'
+        // Set job-specific environment variables
+        JOB_NAME = 'Automation-Framework'
+        WORKSPACE = "${JENKINS_HOME}/workspace/${JOB_NAME}"
+        REPORTS_DIR = "${WORKSPACE}/test-output"
+        CUCUMBER_REPORTS_DIR = "${WORKSPACE}/target/cucumber-reports"
     }
 
     options {
@@ -23,6 +28,9 @@ pipeline {
         timeout(time: 1, unit: 'HOURS')
         buildDiscarder(logRotator(numToKeepStr: '10'))
         disableConcurrentBuilds()
+        // Add job-specific options
+        skipDefaultCheckout(false)
+        quietPeriod(5)
     }
 
     triggers {
@@ -36,12 +44,18 @@ pipeline {
                 script {
                     // Clean workspace before checkout
                     cleanWs()
-                    // Checkout from Git
-                    checkout([$class: 'GitSCM',
+                    // Checkout from Git with specific branch
+                    checkout([
+                        $class: 'GitSCM',
                         branches: [[name: '*/main']],
                         userRemoteConfigs: [[
-                            url: 'https://github.com/SupreetChiku/SELENIUM_CUCUMBER_BDD_TESTNG_FRAMEWORK_AUTOMATION_SUPREET.git'
-                        ]]
+                            url: 'https://github.com/SupreetChiku/SELENIUM_CUCUMBER_BDD_TESTNG_FRAMEWORK_AUTOMATION_SUPREET.git',
+                            credentialsId: '' // Add if you have credentials configured
+                        ]],
+                        extensions: [
+                            [$class: 'CleanBeforeCheckout'],
+                            [$class: 'CleanCheckout']
+                        ]
                     ])
                 }
             }
@@ -49,14 +63,20 @@ pipeline {
         
         stage('Clean & Validate') {
             steps {
-                bat 'mvn clean'
-                bat 'mvn validate'
+                script {
+                    // Ensure Maven wrapper is executable
+                    bat 'mvn --version'
+                    bat 'mvn clean -U'
+                    bat 'mvn validate'
+                }
             }
         }
         
         stage('Compile') {
             steps {
-                bat 'mvn compile'
+                script {
+                    bat 'mvn compile -DskipTests'
+                }
             }
         }
         
@@ -66,11 +86,13 @@ pipeline {
                     try {
                         bat """
                             mvn test ^
-                            -Dbrowser=%BROWSER% ^
-                            -Denv=%ENV% ^
-                            -Dthread.count=%THREAD_COUNT% ^
+                            -Dbrowser="%BROWSER%" ^
+                            -Denv="%ENV%" ^
+                            -Dthread.count="%THREAD_COUNT%" ^
                             -Dcucumber.filter.tags="%TAG%" ^
-                            -Dsurefire.rerunFailingTestsCount=1
+                            -Dsurefire.rerunFailingTestsCount=1 ^
+                            -Dtest.output.dir="%REPORTS_DIR%" ^
+                            -Dcucumber.reports.dir="%CUCUMBER_REPORTS_DIR%"
                         """
                     } catch (Exception e) {
                         currentBuild.result = 'FAILURE'
@@ -100,11 +122,14 @@ pipeline {
                         reportDir: 'test-output',
                         reportFiles: 'ExtentReport.html',
                         reportName: 'Extent Report',
-                        reportTitles: ''
+                        reportTitles: '',
+                        allowMissing: true
                     ])
 
-                    // Archive test results
-                    junit '**/target/surefire-reports/*.xml'
+                    // Archive test results with specific path
+                    junit testResults: '**/target/surefire-reports/*.xml',
+                          allowEmptyResults: true,
+                          keepLongStdio: true
                 }
             }
         }
@@ -113,48 +138,66 @@ pipeline {
     post {
         always {
             script {
-                // Send email notification
+                // Send email notification with job-specific details
                 emailext (
-                    subject: "Pipeline Status: ${currentBuild.fullDisplayName}",
+                    subject: "[${JOB_NAME}] Build #${BUILD_NUMBER} - ${currentBuild.result}",
                     body: """
-                        Pipeline Status: ${currentBuild.result}
-                        Build URL: ${env.BUILD_URL}
+                        Job: ${JOB_NAME}
+                        Build: #${BUILD_NUMBER}
+                        Status: ${currentBuild.result}
+                        
+                        Build URL: ${BUILD_URL}
                         
                         Steps completed:
                         - Code checkout
-                        - Test execution
+                        - Test execution (Browser: ${params.BROWSER}, Environment: ${params.ENV})
                         - Report generation
+                        
+                        Reports:
+                        - Extent Report: ${BUILD_URL}Extent_20Report/
+                        - Allure Report: ${BUILD_URL}allure/
+                        - Test Results: ${BUILD_URL}testReport/
                         
                         Please check the build for more details.
                     """,
                     to: 'samalsupreet@gmail.com',
                     attachLog: true,
-                    compressLog: true
+                    compressLog: true,
+                    recipientProviders: [[$class: 'DevelopersRecipientProvider']]
                 )
             }
         }
         success {
-            echo 'Test execution completed successfully!'
-            archiveArtifacts artifacts: '''
-                target/cucumber-reports/**/*,
-                test-output/**/*,
-                target/surefire-reports/**/*
-            ''', allowEmptyArchive: true
+            script {
+                echo "${JOB_NAME} #${BUILD_NUMBER} executed successfully!"
+                archiveArtifacts artifacts: '''
+                    target/cucumber-reports/**/*,
+                    test-output/**/*,
+                    target/surefire-reports/**/*
+                ''', allowEmptyArchive: true,
+                fingerprint: true
+            }
         }
         failure {
-            echo 'Test execution failed!'
-            archiveArtifacts artifacts: '''
-                target/cucumber-reports/**/*,
-                test-output/**/*,
-                target/surefire-reports/**/*,
-                target/logs/**/*
-            ''', allowEmptyArchive: true
+            script {
+                echo "${JOB_NAME} #${BUILD_NUMBER} failed!"
+                archiveArtifacts artifacts: '''
+                    target/cucumber-reports/**/*,
+                    test-output/**/*,
+                    target/surefire-reports/**/*,
+                    target/logs/**/*
+                ''', allowEmptyArchive: true,
+                fingerprint: true
+            }
         }
         cleanup {
-            cleanWs(cleanWhenNotBuilt: false,
-                   deleteDirs: true,
-                   disableDeferredWipeout: true,
-                   notFailBuild: true)
+            cleanWs(
+                cleanWhenNotBuilt: false,
+                deleteDirs: true,
+                disableDeferredWipeout: true,
+                notFailBuild: true,
+                patterns: [[pattern: 'target/logs/**', type: 'INCLUDE']]
+            )
         }
     }
 }
